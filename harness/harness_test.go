@@ -2,6 +2,7 @@ package harness
 
 import (
 	"context"
+	"fmt"
 	"iter"
 	"strings"
 	"testing"
@@ -16,9 +17,11 @@ import (
 type scriptedModel struct {
 	turns [][]llm.StreamEvent
 	calls int
+	reqs  []llm.CompletionRequest
 }
 
-func (m *scriptedModel) call(_ context.Context, _ llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+func (m *scriptedModel) call(_ context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	m.reqs = append(m.reqs, req)
 	evs := m.turns[m.calls]
 	m.calls++
 	return func(yield func(llm.StreamEvent, error) bool) {
@@ -26,6 +29,39 @@ func (m *scriptedModel) call(_ context.Context, _ llm.CompletionRequest) iter.Se
 			if !yield(ev, nil) {
 				return
 			}
+		}
+	}
+}
+
+func TestSystemReminderFuncRefreshesBetweenModelTurns(t *testing.T) {
+	m := &scriptedModel{turns: [][]llm.StreamEvent{
+		toolTurn("c1", "Bash", `{"command":"echo hi"}`),
+		textTurn("done"),
+	}}
+	var reminders int
+	in := QueryInput{
+		Messages:       []llm.Message{llm.UserText("go")},
+		Tools:          tool.NewRegistry(tool.NewBash()),
+		PermissionMode: permission.ModeBypass,
+		WorkingDir:     t.TempDir(),
+		SystemReminderFunc: func() string {
+			reminders++
+			return fmt.Sprintf("dynamic reminder %d", reminders)
+		},
+	}
+	term := drain(t, in, QueryDeps{CallModel: m.call})
+	if term.Reason != ReasonCompleted || len(m.reqs) != 2 {
+		t.Fatalf("terminal=%+v requests=%d", term, len(m.reqs))
+	}
+	for i, req := range m.reqs {
+		want := fmt.Sprintf("dynamic reminder %d", i+1)
+		if len(req.Messages) == 0 || req.Messages[0].Text() != want {
+			t.Fatalf("request %d reminder=%q, want %q", i+1, req.Messages[0].Text(), want)
+		}
+	}
+	for _, msg := range term.Messages {
+		if strings.Contains(msg.Text(), "dynamic reminder") {
+			t.Fatalf("request-local reminder leaked into conversation history: %q", msg.Text())
 		}
 	}
 }

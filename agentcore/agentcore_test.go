@@ -2,6 +2,8 @@ package agentcore
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -22,6 +24,17 @@ func TestEndToEnd(t *testing.T) {
 	var calls int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := atomic.AddInt32(&calls, 1)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read request %d: %v", n, err)
+		}
+		wantReminder := fmt.Sprintf("turn-reminder-%d", n)
+		if !strings.Contains(string(body), wantReminder) {
+			t.Errorf("request %d missing dynamic system reminder %q", n, wantReminder)
+		}
+		if n > 1 && strings.Contains(string(body), fmt.Sprintf("turn-reminder-%d", n-1)) {
+			t.Errorf("request %d retained the previous request-local reminder", n)
+		}
 		if n == 1 {
 			w.Write([]byte(sse(
 				`data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu1","name":"Bash"}}`, ``,
@@ -31,8 +44,6 @@ func TestEndToEnd(t *testing.T) {
 			)))
 			return
 		}
-		body := make([]byte, r.ContentLength)
-		r.Body.Read(body)
 		if !strings.Contains(string(body), "loop-works") {
 			t.Errorf("second request missing tool_result")
 		}
@@ -47,8 +58,11 @@ func TestEndToEnd(t *testing.T) {
 
 	prov, _ := llm.NewProvider(llm.Config{Format: llm.FormatAnthropic, BaseURL: srv.URL, APIKey: "k", Model: "m"})
 	opts := Options{
-		Provider:       prov,
-		SystemPrompt:   []string{"You are a test agent."},
+		Provider:     prov,
+		SystemPrompt: []string{"You are a test agent."},
+		SystemReminderFunc: func() string {
+			return fmt.Sprintf("turn-reminder-%d", atomic.LoadInt32(&calls)+1)
+		},
 		Tools:          []tool.CoreTool{tool.NewBash()},
 		PermissionMode: permission.ModeBypass,
 		WorkingDir:     t.TempDir(),

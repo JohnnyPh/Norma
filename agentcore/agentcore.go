@@ -159,10 +159,11 @@ type Options struct {
 	// a long task to ask the user a structured multiple-choice question.
 	AskUser tool.AskUserFunc
 
-	// SystemReminderFunc, when set, is called before each Prompt and its return
-	// value is included in the <system-reminder> prepended to the conversation.
-	// The SDK always injects today's date into the reminder regardless of whether
-	// this is set. Return "" to include only the date.
+	// SystemReminderFunc, when set, is called immediately before every model turn
+	// within a Prompt. Its return value is included in the request-local
+	// <system-reminder> prepended to the conversation. The SDK always injects
+	// today's date regardless of whether this is set. Return "" to include only
+	// the date. The reminder is never persisted in conversation history.
 	SystemReminderFunc func() string
 
 	MaxTurns int
@@ -530,16 +531,18 @@ func (s *Session) Prompt(ctx context.Context, input string) iter.Seq2[harness.Ev
 		s.writer.RecordMessage(userMsg, llm.Usage{})
 		ctx = transcript.WithSessionID(ctx, s.sessionID)
 	}
-	var reminderExtra string
-	if s.opts.SystemReminderFunc != nil {
-		reminderExtra = s.opts.SystemReminderFunc()
-	}
 	in := harness.QueryInput{
-		Provider:                s.opts.Provider,
-		System:                  s.system(),
-		DynamicBoundary:         s.opts.DynamicBoundary,
-		Messages:                s.messages,
-		SystemReminder:          buildSystemReminder(reminderExtra),
+		Provider:        s.opts.Provider,
+		System:          s.system(),
+		DynamicBoundary: s.opts.DynamicBoundary,
+		Messages:        s.messages,
+		SystemReminderFunc: func() string {
+			var extra string
+			if s.opts.SystemReminderFunc != nil {
+				extra = s.opts.SystemReminderFunc()
+			}
+			return buildSystemReminder(extra)
+		},
 		Tools:                   s.registry,
 		DeferredTools:           s.opts.DeferredTools,
 		MaxTokens:               s.opts.MaxTokens,

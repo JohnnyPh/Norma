@@ -25,7 +25,13 @@ type QueryInput struct {
 	// model call. It is not stored in conversation history — the host builds it
 	// fresh per Prompt call so it never accumulates across turns.
 	SystemReminder string
-	Tools          *tool.Registry
+	// SystemReminderFunc, when set, supersedes SystemReminder and is called at
+	// the model-turn boundary immediately before every model request. This lets a
+	// host deliver trusted control updates that arrive while a tool batch is
+	// running without failing, cancelling, or rewriting any tool in that batch.
+	// The returned reminder is request-local and is never stored in history.
+	SystemReminderFunc func() string
+	Tools              *tool.Registry
 	// DeferredTools names tools whose schemas are withheld from the model's tool
 	// list (they stay in Tools and are invoked via ExecuteExtraTool). Empty = all
 	// tool schemas sent as usual.
@@ -800,8 +806,12 @@ func (l *loop) requestMessages() []llm.Message {
 func (l *loop) streamAndExecute(schemas []llm.ToolSchema) (asst llm.Message, exec *streamExec, stopReason string, err error, consumerStopped, aborted bool) {
 	l.maybeInjectTodoReminder()
 	msgs := l.requestMessages()
-	if l.in.SystemReminder != "" {
-		msgs = append([]llm.Message{llm.UserText(l.in.SystemReminder)}, msgs...)
+	reminder := l.in.SystemReminder
+	if l.in.SystemReminderFunc != nil {
+		reminder = l.in.SystemReminderFunc()
+	}
+	if reminder != "" {
+		msgs = append([]llm.Message{llm.UserText(reminder)}, msgs...)
 	}
 	req := llm.CompletionRequest{
 		System:          l.in.System,
