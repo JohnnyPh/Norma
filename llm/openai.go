@@ -18,6 +18,46 @@ type oaMessage struct {
 	ReasoningContent string       `json:"reasoning_content,omitempty"`
 	ToolCalls        []oaToolCall `json:"tool_calls,omitempty"`
 	ToolCallID       string       `json:"tool_call_id,omitempty"`
+	ImageURLs        []string     `json:"-"`
+}
+
+// MarshalJSON emits the normal string content shape unless the message carries
+// images. OpenAI-compatible vision endpoints require a content-parts array with
+// data: URLs for inline images.
+func (m oaMessage) MarshalJSON() ([]byte, error) {
+	type plain oaMessage
+	if len(m.ImageURLs) == 0 {
+		return json.Marshal(plain(m))
+	}
+	type contentPart struct {
+		Type     string `json:"type"`
+		Text     string `json:"text,omitempty"`
+		ImageURL *struct {
+			URL string `json:"url"`
+		} `json:"image_url,omitempty"`
+	}
+	parts := make([]contentPart, 0, len(m.ImageURLs)+1)
+	if m.Content != "" {
+		parts = append(parts, contentPart{Type: "text", Text: m.Content})
+	}
+	for _, u := range m.ImageURLs {
+		p := contentPart{Type: "image_url"}
+		p.ImageURL = &struct {
+			URL string `json:"url"`
+		}{URL: u}
+		parts = append(parts, p)
+	}
+	type wire struct {
+		Role             string        `json:"role"`
+		Content          []contentPart `json:"content"`
+		ReasoningContent string        `json:"reasoning_content,omitempty"`
+		ToolCalls        []oaToolCall  `json:"tool_calls,omitempty"`
+		ToolCallID       string        `json:"tool_call_id,omitempty"`
+	}
+	return json.Marshal(wire{
+		Role: m.Role, Content: parts, ReasoningContent: m.ReasoningContent,
+		ToolCalls: m.ToolCalls, ToolCallID: m.ToolCallID,
+	})
 }
 
 type oaToolCall struct {
@@ -147,21 +187,46 @@ func toOpenAIMessages(system string, msgs []Message) []oaMessage {
 		case RoleUser:
 			var text strings.Builder
 			var toolMsgs []oaMessage
+			var images []string
 			for _, b := range m.Content {
 				switch b.Type {
 				case BlockText:
 					text.WriteString(b.Text)
+				case BlockImage:
+					if u := imageDataURL(b); u != "" {
+						images = append(images, u)
+					}
 				case BlockToolResult:
-					toolMsgs = append(toolMsgs, oaMessage{Role: "tool", ToolCallID: b.ToolUseID, Content: flattenText(b.Content)})
+					body := flattenText(b.Content)
+					var resultImages []string
+					for _, cb := range b.Content {
+						if u := imageDataURL(cb); u != "" {
+							resultImages = append(resultImages, u)
+						}
+					}
+					if body == "" && len(resultImages) > 0 {
+						body = "Image attached in the following user message."
+					}
+					toolMsgs = append(toolMsgs, oaMessage{Role: "tool", ToolCallID: b.ToolUseID, Content: body})
+					if len(resultImages) > 0 {
+						toolMsgs = append(toolMsgs, oaMessage{Role: "user", Content: "Image returned by the preceding tool.", ImageURLs: resultImages})
+					}
 				}
 			}
 			out = append(out, toolMsgs...)
-			if s := text.String(); s != "" {
-				out = append(out, oaMessage{Role: "user", Content: s})
+			if s := text.String(); s != "" || len(images) > 0 {
+				out = append(out, oaMessage{Role: "user", Content: s, ImageURLs: images})
 			}
 		}
 	}
 	return out
+}
+
+func imageDataURL(b ContentBlock) string {
+	if b.Type != BlockImage || b.Source == nil || b.Source.Type != "base64" || b.Source.MediaType == "" || b.Source.Data == "" {
+		return ""
+	}
+	return "data:" + b.Source.MediaType + ";base64," + b.Source.Data
 }
 
 // reasoningElidedPlaceholder stands in for a thinking turn's reasoning_content

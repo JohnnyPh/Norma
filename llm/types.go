@@ -22,6 +22,7 @@ type BlockType string
 
 const (
 	BlockText       BlockType = "text"
+	BlockImage      BlockType = "image"
 	BlockThinking   BlockType = "thinking"
 	BlockToolUse    BlockType = "tool_use"
 	BlockToolResult BlockType = "tool_result"
@@ -37,6 +38,10 @@ type ContentBlock struct {
 
 	// Text block.
 	Text string `json:"text,omitempty"`
+
+	// Image block. Source follows Anthropic's content-block shape; adapters for
+	// other providers translate it at their wire boundary.
+	Source *ImageSource `json:"source,omitempty"`
 
 	// Thinking block (extended thinking). Anthropic requires the field to be
 	// named "thinking" (not "text") and requires "signature" when replaying
@@ -87,6 +92,14 @@ type ContentBlock struct {
 	IsError   bool           `json:"is_error,omitempty"`
 }
 
+// ImageSource carries an inline base64 image. Type is currently "base64" and
+// MediaType must be one of the image MIME types accepted by the provider.
+type ImageSource struct {
+	Type      string `json:"type"`
+	MediaType string `json:"media_type"`
+	Data      string `json:"data"`
+}
+
 // MarshalJSON keeps the "thinking" key on thinking blocks even when it is
 // empty: Anthropic returns {"thinking":"","signature":...} when thinking
 // display is omitted, and replaying it without the key is rejected with
@@ -106,6 +119,14 @@ func (b ContentBlock) MarshalJSON() ([]byte, error) {
 
 // TextBlock builds a text content block.
 func TextBlock(s string) ContentBlock { return ContentBlock{Type: BlockText, Text: s} }
+
+// ImageBlock builds an inline base64 image content block.
+func ImageBlock(mediaType, data string) ContentBlock {
+	return ContentBlock{
+		Type:   BlockImage,
+		Source: &ImageSource{Type: "base64", MediaType: mediaType, Data: data},
+	}
+}
 
 // ToolResultText builds a tool_result block carrying a single text block.
 func ToolResultText(toolUseID, text string, isError bool) ContentBlock {

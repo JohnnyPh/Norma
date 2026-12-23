@@ -46,13 +46,40 @@ type orReasoning struct {
 // function_call / function_call_output item. omitempty keeps each shape minimal
 // so the API sees exactly one well-formed variant per item.
 type orInputItem struct {
-	Type      string `json:"type,omitempty"`
-	Role      string `json:"role,omitempty"`
-	Content   string `json:"content,omitempty"`
-	CallID    string `json:"call_id,omitempty"`
-	Name      string `json:"name,omitempty"`
-	Arguments string `json:"arguments,omitempty"`
-	Output    string `json:"output,omitempty"`
+	Type         string               `json:"type,omitempty"`
+	Role         string               `json:"role,omitempty"`
+	Content      string               `json:"content,omitempty"`
+	ContentParts []orInputContentPart `json:"-"`
+	CallID       string               `json:"call_id,omitempty"`
+	Name         string               `json:"name,omitempty"`
+	Arguments    string               `json:"arguments,omitempty"`
+	Output       string               `json:"output,omitempty"`
+}
+
+type orInputContentPart struct {
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	ImageURL string `json:"image_url,omitempty"`
+}
+
+func (i orInputItem) MarshalJSON() ([]byte, error) {
+	type plain orInputItem
+	if len(i.ContentParts) == 0 {
+		return json.Marshal(plain(i))
+	}
+	type wire struct {
+		Type      string               `json:"type,omitempty"`
+		Role      string               `json:"role,omitempty"`
+		Content   []orInputContentPart `json:"content"`
+		CallID    string               `json:"call_id,omitempty"`
+		Name      string               `json:"name,omitempty"`
+		Arguments string               `json:"arguments,omitempty"`
+		Output    string               `json:"output,omitempty"`
+	}
+	return json.Marshal(wire{
+		Type: i.Type, Role: i.Role, Content: i.ContentParts, CallID: i.CallID,
+		Name: i.Name, Arguments: i.Arguments, Output: i.Output,
+	})
 }
 
 type orTool struct {
@@ -108,6 +135,14 @@ func toResponsesInput(msgs []Message) []orInputItem {
 			switch b.Type {
 			case BlockText:
 				text.WriteString(b.Text)
+			case BlockImage:
+				flushText()
+				if u := imageDataURL(b); u != "" {
+					out = append(out, orInputItem{Role: role, ContentParts: []orInputContentPart{
+						{Type: "input_text", Text: "Image supplied by the user."},
+						{Type: "input_image", ImageURL: u},
+					}})
+				}
 			case BlockToolUse:
 				flushText()
 				args := string(b.Input)
@@ -117,7 +152,21 @@ func toResponsesInput(msgs []Message) []orInputItem {
 				out = append(out, orInputItem{Type: "function_call", CallID: b.ID, Name: b.Name, Arguments: args})
 			case BlockToolResult:
 				flushText()
-				out = append(out, orInputItem{Type: "function_call_output", CallID: b.ToolUseID, Output: flattenText(b.Content)})
+				body := flattenText(b.Content)
+				var parts []orInputContentPart
+				for _, cb := range b.Content {
+					if u := imageDataURL(cb); u != "" {
+						parts = append(parts, orInputContentPart{Type: "input_image", ImageURL: u})
+					}
+				}
+				if body == "" && len(parts) > 0 {
+					body = "Image attached in the following user message."
+				}
+				out = append(out, orInputItem{Type: "function_call_output", CallID: b.ToolUseID, Output: body})
+				if len(parts) > 0 {
+					parts = append([]orInputContentPart{{Type: "input_text", Text: "Image returned by the preceding tool."}}, parts...)
+					out = append(out, orInputItem{Role: "user", ContentParts: parts})
+				}
 			}
 		}
 		flushText()

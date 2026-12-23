@@ -66,6 +66,25 @@ func TestProjectFlattensBlocks(t *testing.T) {
 	}
 }
 
+func TestReassemblePreservesToolResultImage(t *testing.T) {
+	msgs := []llm.Message{
+		assistantWith(toolUse("img1", "view_image", `{"path":"shot.png"}`)),
+		{Role: llm.RoleUser, Content: []llm.ContentBlock{{
+			Type: llm.BlockToolResult, ToolUseID: "img1",
+			Content: []llm.ContentBlock{llm.TextBlock("screenshot"), llm.ImageBlock("image/png", "aGVsbG8=")},
+		}}},
+	}
+	cores, sidecar := Project(msgs)
+	rebuilt := Reassemble(cores, msgs, sidecar, ReassembleOptions{})
+	if len(rebuilt) != 2 || len(rebuilt[1].Content) != 1 {
+		t.Fatalf("rebuilt messages = %#v", rebuilt)
+	}
+	result := rebuilt[1].Content[0]
+	if len(result.Content) != 2 || result.Content[1].Type != llm.BlockImage || result.Content[1].Source == nil || result.Content[1].Source.Data != "aGVsbG8=" {
+		t.Fatalf("rebuilt tool result lost image: %#v", result)
+	}
+}
+
 // A message's identity must not depend on the tag, or the id would change every
 // turn the tag is re-rendered.
 func TestProjectStripsRefTagBeforeHashing(t *testing.T) {
@@ -296,8 +315,8 @@ func TestStripRefTag(t *testing.T) {
 		// Only the trailing form is ever produced, so only it is stripped; a
 		// leading one is left alone rather than risk eating user content that
 		// opens with tag-shaped text.
-		"<noa-ref id=\"m00001\" tokens=\"5\"/>\nbody":                 "<noa-ref id=\"m00001\" tokens=\"5\"/>\nbody",
-		"body with no tag":                                            "body with no tag",
+		"<noa-ref id=\"m00001\" tokens=\"5\"/>\nbody": "<noa-ref id=\"m00001\" tokens=\"5\"/>\nbody",
+		"body with no tag": "body with no tag",
 		"body\n<noa-ref id=\"m00042\" tokens=\"1.2K\" src=\"Read\"/>": "body",
 	}
 	for in, want := range cases {

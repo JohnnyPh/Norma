@@ -262,7 +262,19 @@ func rebuildBlock(b llm.ContentBlock, c noa.CoreMessage, sc *Sidecar, opts Reass
 		if opts.Tag {
 			body = tagged(body, c, opts)
 		}
-		b.Content = []llm.ContentBlock{llm.TextBlock(body)}
+		content := make([]llm.ContentBlock, 0, len(b.Content)+1)
+		if body != "" {
+			content = append(content, llm.TextBlock(body))
+		}
+		// The flat NOA view rewrites text only. Preserve opaque media blocks from
+		// the sidecar/original message so compaction never strips model-visible
+		// images out of a tool result.
+		for _, original := range b.Content {
+			if original.Type != llm.BlockText {
+				content = append(content, original)
+			}
+		}
+		b.Content = content
 		b.IsError = sc.ToolResultIsError[c.ID]
 	}
 	return b
